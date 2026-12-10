@@ -1,6 +1,7 @@
 // Saca capturas de la ventana del plugin sin abrir un DAW (solo desarrollo).
 //   ClaraboyaGrabSnapshot <carpeta de salida> <carpeta con WAVs de prueba>
 #include <juce_audio_utils/juce_audio_utils.h>
+#include <iostream>
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 #include "Tools.h"
@@ -238,6 +239,61 @@ int main (int argc, char** argv)
         editor->showCollectionForTesting (yt, {});
         pump (500);
         save (*ed, outDir.getChildFile ("9-playlist-youtube.png"));
+    }
+
+    // 8) BAJAR en un disco: dos temas directos a su carpeta y uno para elegir a mano
+    {
+        GrabProcessor p;
+        const auto salida = outDir.getChildFile ("salida-disco");
+        salida.deleteRecursively();
+        p.engine.setOutputFolder (salida);
+        p.engine.setExtraYtdlpArgs ({ "--enable-file-urls" });
+        p.engine.clearList();
+        p.prepareToPlay (48000.0, 512);
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+        auto* editor = dynamic_cast<GrabEditor*> (ed.get());
+
+        auto wavs = wavDir.findChildFiles (juce::File::findFiles, false, "*.wav");
+        wavs.sort();
+
+        grab::CollectionLoader::State st;
+        st.link = "https://www.deezer.com/album/1";
+        st.phase = grab::CollectionLoader::State::Phase::ready;
+        st.collection.platform = "Deezer";
+        st.collection.isAlbum = true;
+        st.collection.title = "Disco de Prueba";
+        st.collection.owner = "Banda";
+        for (int i = 0; i < juce::jmin (2, wavs.size()); ++i)
+        {
+            grab::CollectionTrack t;
+            t.number = i + 1;
+            t.title = "Tema " + juce::String (i + 1);
+            t.artist = "Banda";
+            t.match = grab::CollectionTrack::Match::direct;
+            t.url = "file://" + juce::URL::addEscapeChars (wavs[i].getFullPathName(), false, true).replace ("%2F", "/");
+            st.collection.tracks.push_back (t);
+        }
+        grab::CollectionTrack dudoso;
+        dudoso.number = 3;
+        dudoso.title = "Tema Dudoso";
+        dudoso.artist = "Banda";
+        dudoso.match = grab::CollectionTrack::Match::unsure;
+        dudoso.sourceUrl = "banda tema dudoso";
+        st.collection.tracks.push_back (dudoso);
+
+        editor->showCollectionForTesting (st, {});
+        pump (300);
+        editor->downloadCollection();
+        pump (400);
+        save (*ed, outDir.getChildFile ("10-disco-elegir-a-mano.png"));
+        p.engine.waitUntilIdle (120000);
+
+        const auto folder = salida.getChildFile ("Banda - Disco de Prueba");
+        const bool ok = wavs.size() < 2 || (folder.getChildFile ("01 - Banda - Tema 1.wav").existsAsFile()
+                                            && folder.getChildFile ("02 - Banda - Tema 2.wav").existsAsFile());
+        std::cout << (ok ? "ok    " : "FALLA ") << "BAJAR en un disco: los temas directos quedan en «Banda - Disco de Prueba», numerados\n";
+        for (auto& f : folder.findChildFiles (juce::File::findFiles, false))
+            std::cout << "      " << f.getFileName() << "\n";
     }
 
     // 6) Aviso de versión nueva

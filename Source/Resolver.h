@@ -50,4 +50,10 @@ namespace grab
 
     /** "Artista - Tema" prolijo para el nombre del WAV. */
     juce::String makeNiceName (const juce::String& title, const juce::String& artist);
+
+    // Utilidades de links (también las usan los discos y playlists)
+    juce::String urlHost (const juce::String& url);
+    juce::String urlPath (const juce::String& url);
+    juce::String urlQueryParam (const juce::String& url, const juce::String& name);
+    juce::String fetchUrlText (const juce::String& url, int timeoutMs = 15000);
 }

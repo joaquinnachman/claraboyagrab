@@ -764,6 +764,471 @@ juce::Component* GrabEditor::ResultsPanel::refreshComponentForRow (int row, bool
 }
 
 //==============================================================================
+/** Disco o playlist entero: la lista de temas, cuáles bajar y a qué carpeta van. */
+class GrabEditor::CollectionPanel final : public juce::Component,
+                                          private juce::ListBoxModel
+{
+public:
+    explicit CollectionPanel (GrabEditor& o) : owner (o)
+    {
+        closeButton.setButtonText ("CERRAR");
+        closeButton.onClick = [this] { owner.closeCollection(); };
+        addAndMakeVisible (closeButton);
+
+        allButton.getProperties().set ("tab", true);
+        allButton.setClickingTogglesState (false);
+        allButton.onClick = [this] { owner.setAllTracks (owner.checkedTrackCount() < (int) owner.getCollectionState().collection.tracks.size()); };
+        addAndMakeVisible (allButton);
+
+        singleButton.setButtonText ("SOLO ESTE VIDEO");
+        singleButton.setTooltip (TR ("Baja solo el video del link, no la playlist."));
+        singleButton.onClick = [this] { owner.downloadSingleFromCollection(); };
+        addChildComponent (singleButton);
+
+        goButton.getProperties().set ("primary", true);
+        goButton.onClick = [this] { owner.downloadCollection(); };
+        addAndMakeVisible (goButton);
+
+        list.setModel (this);
+        list.setRowHeight (50);
+        list.getViewport()->setScrollBarThickness (8);
+        list.setWantsKeyboardFocus (false);
+        addAndMakeVisible (list);
+    }
+
+    ~CollectionPanel() override { list.setModel (nullptr); }
+
+    void refresh()
+    {
+        const auto& st = owner.getCollectionState();
+        const int total = (int) st.collection.tracks.size();
+        const int n = owner.checkedTrackCount();
+
+        allButton.setButtonText (n == total && total > 0 ? TR ("NINGUNO") : TR ("TODOS"));
+        allButton.setEnabled (total > 0);
+        singleButton.setVisible (st.collection.singleUrl.isNotEmpty());
+
+        if (st.busy())
+            goButton.setButtonText (st.phase == grab::CollectionLoader::State::Phase::loading ? TR ("LEYENDO…") : TR ("BUSCANDO…"));
+        else
+            goButton.setButtonText (n == 1 ? TR ("BAJAR 1 TEMA") : TR ("BAJAR ") + juce::String (n) + TR (" TEMAS"));
+
+        goButton.setEnabled (! st.busy() && n > 0);
+        list.updateContent();
+        list.repaint();
+        resized();
+        repaint();
+    }
+
+    void repaintRows() { list.repaint(); }
+
+    void paint (juce::Graphics& g) override
+    {
+        using Phase = grab::CollectionLoader::State::Phase;
+        const auto& f = owner.getFonts();
+        const auto& st = owner.getCollectionState();
+        const auto& c = st.collection;
+
+        g.setColour (brand::bgDeep.withAlpha (0.55f));
+        g.fillRoundedRectangle (getLocalBounds().toFloat(), 8.0f);
+        g.setColour (brand::line);
+        g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (0.5f), 8.0f, 1.0f);
+
+        // Tapa
+        {
+            auto cover = coverArea.toFloat();
+            juce::Graphics::ScopedSaveState ss (g);
+            juce::Path clip;
+            clip.addRoundedRectangle (cover, 5.0f);
+            g.reduceClipRegion (clip);
+
+            if (auto img = owner.getThumb (c.coverUrl); c.coverUrl.isNotEmpty() && img.isValid())
+            {
+                g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+                g.drawImage (img, cover, juce::RectanglePlacement::centred | juce::RectanglePlacement::fillDestination);
+            }
+            else
+            {
+                g.setColour (brand::row);
+                g.fillRect (cover);
+                g.setColour (brand::line);
+                const auto r = cover.reduced (cover.getWidth() * 0.24f);
+                g.drawEllipse (r, 2.0f);
+                g.fillEllipse (r.withSizeKeepingCentre (6.0f, 6.0f));
+            }
+        }
+
+        // Plataforma · DISCO/PLAYLIST
+        auto t = titleArea;
+        const auto platform = (st.phase == Phase::idle && c.platform.isEmpty()) ? juce::String() : c.platform.toUpperCase();
+        const auto kind = c.tracks.empty() && st.phase == Phase::loading ? TR ("LEYENDO LA LISTA…")
+                        : c.isAlbum ? TR ("DISCO") : TR ("PLAYLIST");
+        const auto lead = (platform.isNotEmpty() ? platform + "  " : juce::String()) + kind;
+        const auto leadFont = f.title (20.0f, 0.05f);
+        const auto leadW = juce::GlyphArrangement::getStringWidth (leadFont, lead) + 12.0f;
+        auto line1 = t.removeFromTop (t.getHeight() / 2);
+        g.setColour (brand::red.brighter (0.25f));
+        g.setFont (leadFont);
+        g.drawText (lead, line1.removeFromLeft ((int) leadW), juce::Justification::centredLeft, false);
+        g.setColour (brand::white);
+        g.setFont (f.bold (14.5f));
+        g.drawFittedText (c.title, line1, juce::Justification::centredLeft, 1, 0.8f);
+
+        juce::String sub = c.owner;
+        if (! c.tracks.empty())
+        {
+            sub << (sub.isNotEmpty() ? TR (" · ") : juce::String()) << juce::String ((int) c.tracks.size())
+                << ((int) c.tracks.size() == 1 ? TR (" tema") : TR (" temas"));
+            if (c.totalDuration() > 0.0)
+                sub << TR (" · ") << grab::formatDuration (c.totalDuration());
+        }
+        g.setColour (brand::grey);
+        g.setFont (f.semi (12.0f));
+        g.drawFittedText (sub, t, juce::Justification::centredLeft, 1, 0.85f);
+
+        // Línea de ayuda
+        juce::String help;
+        bool warn = false;
+
+        using PS = grab::PreviewPlayer::State;
+        const auto& ps = owner.getPreviewStatus();
+        const bool previewHere = ps.state != PS::idle
+                              && std::any_of (c.tracks.begin(), c.tracks.end(),
+                                              [&] (const grab::CollectionTrack& tr) { return tr.previewVideoId() == ps.videoId; });
+
+        int review = 0;
+        for (auto& tr : c.tracks)
+            if (tr.match == grab::CollectionTrack::Match::unsure || tr.match == grab::CollectionTrack::Match::notFound)
+                ++review;
+
+        if (previewHere && ps.state == PS::loading)
+        {
+            const auto waitMs = ps.waitUntilMs - juce::Time::currentTimeMillis();
+            help = waitMs > 0 ? TR ("YouTube hace esperar ") + juce::String ((waitMs + 999) / 1000) + TR (" s por la publicidad…")
+                              : TR ("Cargando 30 s de «") + ps.title + TR ("»…");
+        }
+        else if (previewHere && ps.state == PS::playing)
+        {
+            help = TR ("Escuchando «") + ps.title + TR ("» · tocá la tapa para parar");
+        }
+        else if (previewHere && ps.state == PS::failed)
+        {
+            help = TR ("No pude cargar el preview: ") + ps.error;
+            warn = true;
+        }
+        else switch (st.phase)
+        {
+            case Phase::loading:  help = TR ("Leyendo la lista de temas…"); break;
+            case Phase::matching: help = TR ("Buscando cada tema en YouTube Music… ") + juce::String (st.searched)
+                                       + TR (" de ") + juce::String ((int) c.tracks.size()); break;
+            case Phase::failed:   help = c.error; warn = true; break;
+            case Phase::ready:
+                help = TR ("Van a la carpeta «") + c.folderName() + TR ("»");
+                if (review == 1)
+                    help << TR (" · el marcado REVISAR (o NO ESTÁ) lo elegís vos después");
+                else if (review > 1)
+                    help << TR (" · los ") << juce::String (review) << TR (" marcados REVISAR o NO ESTÁ los elegís vos después");
+                else
+                    help << TR (" · tocá la tapa para escuchar 30 s");
+                if (c.totalCount > (int) c.tracks.size())
+                {
+                    help = TR ("Tiene ") + juce::String (c.totalCount) + TR (" temas: van los primeros ") + juce::String ((int) c.tracks.size())
+                         + TR (" · carpeta «") + c.folderName() + TR ("»");
+                    warn = true;
+                }
+                break;
+            case Phase::idle:
+            default: break;
+        }
+
+        g.setColour (warn ? brand::yellow : brand::grey);
+        g.setFont (f.semi (12.0f));
+        g.drawFittedText (help, helpArea, juce::Justification::centredLeft, 1, 0.8f);
+
+        // Animación mientras lee o busca
+        if (st.busy())
+        {
+            auto bar = list.getBounds().removeFromTop (3).toFloat();
+            g.setColour (brand::line);
+            g.fillRect (bar);
+
+            if (st.phase == Phase::matching && ! c.tracks.empty())
+            {
+                g.setColour (brand::red);
+                g.fillRect (bar.withWidth (bar.getWidth() * (float) st.searched / (float) c.tracks.size()));
+            }
+            else
+            {
+                const auto ph = (float) (juce::Time::getMillisecondCounter() % 1200) / 1200.0f;
+                const auto w = bar.getWidth() * 0.3f;
+                g.setColour (brand::red);
+                g.fillRect (bar.withX (bar.getX() + (bar.getWidth() + w) * ph - w).withWidth (w).getIntersection (bar));
+            }
+        }
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (14, 10);
+
+        // 1) Tapa · plataforma + título / artista · cantidad · duración  ·  CERRAR
+        auto top = r.removeFromTop (52);
+        closeButton.setBounds (top.removeFromRight (78).removeFromTop (30).translated (0, 2));
+        top.removeFromRight (10);
+        coverArea = top.removeFromLeft (52);
+        top.removeFromLeft (12);
+        titleArea = top;
+
+        // 2) TODOS  [SOLO ESTE VIDEO]  ·  BAJAR N TEMAS
+        r.removeFromTop (8);
+        auto buttons = r.removeFromTop (32);
+        allButton.setBounds (buttons.removeFromLeft (90).reduced (0, 2));
+        buttons.removeFromLeft (8);
+        if (singleButton.isVisible())
+            singleButton.setBounds (buttons.removeFromLeft (140).reduced (0, 2));
+        goButton.setBounds (buttons.removeFromRight (juce::jmin (190, buttons.getWidth())));
+
+        // 3) Ayuda
+        r.removeFromTop (6);
+        helpArea = r.removeFromTop (20);
+        r.removeFromTop (6);
+        list.setBounds (r);
+    }
+
+private:
+    class TrackRow;
+
+    int getNumRows() override { return (int) owner.getCollectionState().collection.tracks.size(); }
+    void paintListBoxItem (int, juce::Graphics&, int, int, bool) override {}
+    juce::Component* refreshComponentForRow (int row, bool, juce::Component* existing) override;
+
+    GrabEditor& owner;
+    juce::TextButton closeButton, allButton, singleButton, goButton;
+    juce::ListBox list;
+    juce::Rectangle<int> coverArea, titleArea, helpArea;
+};
+
+class GrabEditor::CollectionPanel::TrackRow final : public juce::Component
+{
+public:
+    explicit TrackRow (GrabEditor& o) : owner (o) {}
+
+    void setRow (int r) { row = r; repaint(); }
+
+    void paint (juce::Graphics& g) override
+    {
+        using Match = grab::CollectionTrack::Match;
+        const auto& tracks = owner.getCollectionState().collection.tracks;
+        if (! juce::isPositiveAndBelow (row, (int) tracks.size()))
+            return;
+
+        const auto& t = tracks[(size_t) row];
+        const auto& f = owner.getFonts();
+        const bool checked = owner.isTrackChecked (row);
+
+        auto r = getLocalBounds().reduced (0, 2);
+        g.setColour (hover ? brand::rowHi : brand::row);
+        g.fillRoundedRectangle (r.toFloat(), 5.0f);
+
+        auto content = r.reduced (10, 5);
+
+        // Casilla
+        auto box = content.removeFromLeft (18).withSizeKeepingCentre (18, 18).toFloat();
+        if (checked)
+        {
+            g.setColour (brand::red);
+            g.fillRoundedRectangle (box, 4.0f);
+            juce::Path tick;
+            tick.startNewSubPath (box.getX() + 4.5f, box.getCentreY() + 0.5f);
+            tick.lineTo (box.getX() + 7.8f, box.getBottom() - 4.8f);
+            tick.lineTo (box.getRight() - 4.0f, box.getY() + 5.0f);
+            g.setColour (brand::white);
+            g.strokePath (tick, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+        else
+        {
+            g.setColour (brand::grey.withAlpha (0.8f));
+            g.drawRoundedRectangle (box.reduced (0.75f), 4.0f, 1.5f);
+        }
+        content.removeFromLeft (10);
+
+        // Número
+        g.setColour (brand::grey);
+        g.setFont (f.bold (11.5f));
+        g.drawText (juce::String (t.number).paddedLeft ('0', 2), content.removeFromLeft (24), juce::Justification::centredLeft, false);
+
+        // Tapa / preview
+        const auto previewId = t.previewVideoId();
+        const bool canPreview = previewId.isNotEmpty();
+        thumbArea = content.removeFromLeft (38).withSizeKeepingCentre (38, 38);
+        content.removeFromLeft (10);
+        {
+            auto thumb = thumbArea.toFloat();
+            juce::Graphics::ScopedSaveState ss (g);
+            juce::Path clip;
+            clip.addRoundedRectangle (thumb, 4.0f);
+            g.reduceClipRegion (clip);
+
+            const auto thumbUrl = t.match == Match::direct
+                                ? (t.videoId.isNotEmpty() ? "https://i.ytimg.com/vi/" + t.videoId + "/mqdefault.jpg" : juce::String())
+                                : t.best.thumbUrl;
+
+            if (auto img = owner.getThumb (thumbUrl); thumbUrl.isNotEmpty() && img.isValid())
+            {
+                g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+                g.drawImage (img, thumb, juce::RectanglePlacement::centred | juce::RectanglePlacement::fillDestination);
+            }
+            else
+            {
+                g.setColour (brand::bgDeep);
+                g.fillRect (thumb);
+            }
+
+            using PS = grab::PreviewPlayer::State;
+            const auto& ps = owner.getPreviewStatus();
+            const bool isThis = canPreview && ps.videoId == previewId && (ps.state == PS::loading || ps.state == PS::playing);
+
+            if (canPreview && (overThumb || isThis || ! (thumbUrl.isNotEmpty() && owner.getThumb (thumbUrl).isValid())))
+            {
+                g.setColour (juce::Colours::black.withAlpha (overThumb ? 0.6f : 0.45f));
+                g.fillRect (thumb);
+                const auto cx = thumb.getCentreX(), cy = thumb.getCentreY();
+                g.setColour (brand::white);
+
+                if (isThis && ps.state == PS::loading)
+                {
+                    const auto a = (float) (juce::Time::getMillisecondCounter() % 1000) / 1000.0f * juce::MathConstants<float>::twoPi;
+                    juce::Path arc;
+                    arc.addCentredArc (cx, cy, 8.0f, 8.0f, 0.0f, a, a + 4.3f, true);
+                    g.strokePath (arc, juce::PathStrokeType (2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                }
+                else if (isThis)
+                {
+                    g.fillRoundedRectangle (juce::Rectangle<float> (10.0f, 10.0f).withCentre ({ cx, cy }), 2.0f);
+                }
+                else
+                {
+                    juce::Path tri;
+                    tri.addTriangle (cx - 4.0f, cy - 6.5f, cx - 4.0f, cy + 6.5f, cx + 7.0f, cy);
+                    g.fillPath (tri);
+                }
+            }
+
+            if (isThis && ps.state == PS::playing)
+            {
+                g.setColour (ps.stalled ? brand::yellow : brand::red);
+                g.fillRect (thumb.removeFromBottom (3.0f).withWidth (thumb.getWidth() * ps.progress));
+            }
+        }
+
+        // Derecha: estado + duración
+        auto right = content.removeFromRight (150);
+        content.removeFromRight (8);
+        g.setColour (brand::grey);
+        g.setFont (f.bold (12.0f));
+        g.drawText (t.durationSec > 0 ? grab::formatDuration (t.durationSec) : juce::String(), right.removeFromRight (44),
+                    juce::Justification::centredRight, false);
+        right.removeFromRight (8);
+
+        const auto pillFont = f.bold (9.5f, 0.06f);
+        auto pill = [&] (juce::Colour bg, juce::Colour fg, const juce::String& text)
+        {
+            const auto w = juce::GlyphArrangement::getStringWidth (pillFont, text) + 16.0f;
+            drawPill (g, right.removeFromRight ((int) w).withSizeKeepingCentre ((int) w, 18).toFloat(), bg, fg, pillFont, text);
+        };
+
+        switch (t.match)
+        {
+            case Match::waiting:   pill (brand::line, brand::grey, TR ("EN ESPERA")); break;
+            case Match::searching: pill (brand::line, brand::white, TR ("BUSCANDO…")); break;
+            case Match::found:     pill (brand::bordo.brighter (0.3f), brand::white, TR ("ENCONTRADO")); break;
+            case Match::unsure:    pill (brand::yellow, brand::bg, TR ("REVISAR")); break;
+            case Match::notFound:  pill (brand::yellow.withAlpha (0.6f), brand::bg, TR ("NO ESTÁ")); break;
+            case Match::direct:
+            default: break;
+        }
+
+        // Texto (si no hay segunda línea, el título va centrado)
+        juce::String sub = t.artist;
+        if ((t.match == Match::found || t.match == Match::unsure) && t.best.title.isNotEmpty())
+            sub = TR ("en YouTube Music: ") + t.best.niceName()
+                + (t.best.duration > 0 ? TR (" · ") + grab::formatDuration (t.best.duration) : juce::String());
+
+        g.setColour (checked ? brand::white : brand::grey);
+        g.setFont (f.bold (13.5f));
+
+        if (sub.isEmpty())
+        {
+            g.drawFittedText (t.title, content, juce::Justification::centredLeft, 1, 0.85f);
+        }
+        else
+        {
+            auto top = content.removeFromTop (content.getHeight() / 2);
+            g.drawFittedText (t.title, top.withTrimmedBottom (1), juce::Justification::bottomLeft, 1, 0.85f);
+            g.setColour (brand::grey);
+            g.setFont (f.semi (11.5f));
+            g.drawFittedText (sub, content.withTrimmedTop (1), juce::Justification::topLeft, 1, 0.85f);
+        }
+    }
+
+    void mouseEnter (const juce::MouseEvent& e) override
+    {
+        hover = true;
+        owner.prefetchCollectionTrack (row);
+        mouseMove (e);
+        repaint();
+    }
+
+    void mouseExit (const juce::MouseEvent&) override
+    {
+        hover = overThumb = false;
+        repaint();
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        const bool over = thumbArea.expanded (4).contains (e.getPosition());
+        if (over != overThumb)
+        {
+            overThumb = over;
+            repaint();
+        }
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (! e.mouseWasClicked() || e.mods.isPopupMenu())
+            return;
+
+        if (thumbArea.expanded (4).contains (e.getPosition()))
+            owner.toggleCollectionPreview (row);
+        else
+            owner.toggleTrack (row);
+    }
+
+private:
+    GrabEditor& owner;
+    int row = -1;
+    bool hover = false, overThumb = false;
+    juce::Rectangle<int> thumbArea;
+};
+
+juce::Component* GrabEditor::CollectionPanel::refreshComponentForRow (int row, bool, juce::Component* existing)
+{
+    auto* r = dynamic_cast<TrackRow*> (existing);
+
+    if (r == nullptr)
+    {
+        delete existing;
+        r = new TrackRow (owner);
+        r->setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    }
+
+    r->setRow (row);
+    return r;
+}
+
+//==============================================================================
 GrabEditor::GrabEditor (GrabProcessor& p)
     : AudioProcessorEditor (p), processorRef (p), engine (p.engine), searcher (p.searcher)
 {
@@ -786,7 +1251,7 @@ GrabEditor::GrabEditor (GrabProcessor& p)
         else
             startFromUI();
     };
-    input.onEscapeKey  = [this] { if (resultsVisible()) closeResults(); };
+    input.onEscapeKey  = [this] { if (collectionVisible()) closeCollection(); else if (resultsVisible()) closeResults(); };
     input.onTextChange = [this] { handleTyping(); };
     input.addKeyListener (this);
     addAndMakeVisible (input);
@@ -830,6 +1295,9 @@ GrabEditor::GrabEditor (GrabProcessor& p)
     results->onKind  = [this] (grab::SearchKind k) { setSearchKind (k); };
     addChildComponent (*results);
 
+    collectionPanel = std::make_unique<CollectionPanel> (*this);
+    addChildComponent (*collectionPanel);
+
     list.setModel (this);
     list.setRowHeight (60);
     list.getViewport()->setScrollBarThickness (8);
@@ -856,6 +1324,7 @@ GrabEditor::~GrabEditor()
     input.removeKeyListener (this);
     list.setModel (nullptr);
     results.reset();
+    collectionPanel.reset();
     setLookAndFeel (nullptr);
 }
 
@@ -903,11 +1372,11 @@ void GrabEditor::paint (juce::Graphics& g)
         g.setColour (showToast ? (toastError ? brand::yellow : brand::white) : brand::grey.withAlpha (0.75f));
         g.setFont (fonts->semi (11.5f));
         g.drawFittedText (showToast ? toastText
-                                    : TR ("YouTube, SoundCloud, Bandcamp: baja directo   ·   Spotify, Apple Music o texto: elegís entre opciones"),
+                                    : TR ("YouTube, SoundCloud, Bandcamp: directo  ·  Spotify, Apple Music o texto: elegís  ·  también discos y playlists enteros"),
                           hintArea, juce::Justification::centredLeft, 1, 0.75f);
     }
 
-    if (! resultsVisible())
+    if (! resultsVisible() && ! collectionVisible())
     {
         // Encabezado de la lista
         g.setColour (brand::grey);
@@ -972,6 +1441,7 @@ void GrabEditor::resized()
 
     auto body = r.withTrimmedBottom (8);
     results->setBounds (body);
+    collectionPanel->setBounds (body);
 
     listHeaderArea = body.removeFromTop (26);
     clearButton.setBounds (listHeaderArea.removeFromRight (124).reduced (0, 1));
@@ -1091,9 +1561,26 @@ void GrabEditor::showResults (bool show)
     if (show == resultsVisible())
         return;
 
+    if (show && collectionVisible())
+    {
+        processorRef.collections.clear();
+        collectionPanel->setVisible (false);
+    }
+
     results->setVisible (show);
-    list.setVisible (! show);
-    clearButton.setVisible (! show && ! items.empty());
+    updateBodyVisibility();
+}
+
+bool GrabEditor::collectionVisible() const
+{
+    return collectionPanel != nullptr && collectionPanel->isVisible();
+}
+
+void GrabEditor::updateBodyVisibility()
+{
+    const bool overlay = resultsVisible() || collectionVisible();
+    list.setVisible (! overlay);
+    clearButton.setVisible (! overlay && ! items.empty());
     repaint();
 }
 
@@ -1111,6 +1598,8 @@ void GrabEditor::updateGoButton()
 
     if (text.isEmpty())
         goButton.setButtonText (TR ("PEGAR Y BAJAR"));
+    else if (grab::isCollectionLink (text, platform))
+        goButton.setButtonText (TR ("VER TEMAS"));
     else if (grab::classify (text, platform) == grab::LinkKind::direct)
         goButton.setButtonText (TR ("BAJAR"));
     else
@@ -1165,10 +1654,24 @@ void GrabEditor::handleTyping()
     {
         if (resultsVisible() && pending.isEmpty())
             closeResults();
+        if (collectionVisible())
+            closeCollection();
         return;
     }
 
     juce::String platform;
+
+    // Disco o playlist: se abre la lista de temas
+    if (grab::isCollectionLink (text, platform))
+    {
+        if (text != lastCollectionRequested && pending.isEmpty())
+            openCollection (text);
+        return;
+    }
+
+    if (collectionVisible())
+        closeCollection();
+
     const auto kind = grab::classify (text, platform);
 
     if (kind == grab::LinkKind::textSearch)
@@ -1274,8 +1777,9 @@ void GrabEditor::pick (int index)
 
     const auto c = searchResult.items[(size_t) index];
     processorRef.preview.stop();
-    engine.enqueueDownload (c.url(), c.title, c.artist);
-    toast (TR ("Bajando: ") + c.niceName());
+    engine.enqueueDownload (c.url(), c.title, c.artist, currentTargetFolder, currentTargetNumber);
+    toast (TR ("Bajando: ") + c.niceName()
+           + (currentTargetFolder.isNotEmpty() ? TR (" (a «") + currentTargetFolder + TR ("»)") : juce::String()));
     advanceAfterPick();
 }
 
@@ -1296,6 +1800,18 @@ void GrabEditor::openNextPending()
     pending.remove (0);
     ++pendingIndex;
 
+    // Si es un tema de un disco: va a su carpeta y con su número
+    if (auto it = pendingTargets.find (text); it != pendingTargets.end())
+    {
+        currentTargetFolder = it->second.first;
+        currentTargetNumber = it->second.second;
+    }
+    else
+    {
+        currentTargetFolder = {};
+        currentTargetNumber = 0;
+    }
+
     setInputSilently (text);
     results->setQueueInfo (pendingIndex, pendingTotal);
 
@@ -1307,6 +1823,9 @@ void GrabEditor::closeResults()
 {
     processorRef.preview.stop();
     pending.clear();
+    pendingTargets.clear();
+    currentTargetFolder = {};
+    currentTargetNumber = 0;
     pendingTotal = pendingIndex = 0;
     searchDue = 0;
     highlighted = -1;
@@ -1315,6 +1834,207 @@ void GrabEditor::closeResults()
     results->setQueueInfo (0, 0);
     setInputSilently ({});
     showResults (false);
+}
+
+//==============================================================================
+void GrabEditor::openCollection (const juce::String& link)
+{
+    if (resultsVisible())
+    {
+        processorRef.preview.stop();
+        pending.clear();
+        pendingTargets.clear();
+        pendingTotal = pendingIndex = 0;
+        searcher.clear();
+        results->setQueueInfo (0, 0);
+        results->setVisible (false);
+    }
+
+    processorRef.preview.stop();
+    lastCollectionRequested = link;
+    collectionChecked.clear();
+    processorRef.collections.request (link);
+    collectionState = processorRef.collections.getState();
+    lastCollectionRevision = processorRef.collections.getRevision();
+    collectionPanel->refresh();
+    collectionPanel->setVisible (true);
+    updateBodyVisibility();
+    updateGoButton();
+}
+
+void GrabEditor::closeCollection()
+{
+    processorRef.preview.stop();
+    processorRef.collections.clear();
+    collectionState = processorRef.collections.getState();
+    lastCollectionRevision = processorRef.collections.getRevision();
+    collectionChecked.clear();
+    lastCollectionRequested = {};
+    collectionPanel->setVisible (false);
+    setInputSilently ({});
+    updateBodyVisibility();
+}
+
+void GrabEditor::showCollectionForTesting (const grab::CollectionLoader::State& st, const std::vector<bool>& checked)
+{
+    processorRef.collections.injectForTesting (st);
+    collectionState = processorRef.collections.getState();
+    lastCollectionRevision = processorRef.collections.getRevision();
+    lastCollectionRequested = st.link;
+    collectionChecked = checked;
+    collectionChecked.resize (collectionState.collection.tracks.size(), true);
+    setInputSilently (st.link);
+    collectionPanel->refresh();
+    collectionPanel->setVisible (true);
+    updateBodyVisibility();
+}
+
+bool GrabEditor::isTrackChecked (int index) const
+{
+    return juce::isPositiveAndBelow (index, (int) collectionChecked.size()) && collectionChecked[(size_t) index];
+}
+
+void GrabEditor::toggleTrack (int index)
+{
+    if (juce::isPositiveAndBelow (index, (int) collectionChecked.size()))
+    {
+        collectionChecked[(size_t) index] = ! collectionChecked[(size_t) index];
+        collectionPanel->refresh();
+    }
+}
+
+void GrabEditor::setAllTracks (bool checked)
+{
+    std::fill (collectionChecked.begin(), collectionChecked.end(), checked);
+    collectionPanel->refresh();
+}
+
+int GrabEditor::checkedTrackCount() const
+{
+    return (int) std::count (collectionChecked.begin(), collectionChecked.end(), true);
+}
+
+void GrabEditor::prefetchCollectionTrack (int index)
+{
+    const auto& tracks = collectionState.collection.tracks;
+    if (! juce::isPositiveAndBelow (index, (int) tracks.size()) || ! engine.getToolStatus().installed)
+        return;
+
+    const auto& t = tracks[(size_t) index];
+    if (const auto id = t.previewVideoId(); id.isNotEmpty())
+        processorRef.preview.prefetch (id, t.previewUrl());
+}
+
+void GrabEditor::toggleCollectionPreview (int index)
+{
+    const auto& tracks = collectionState.collection.tracks;
+    if (! juce::isPositiveAndBelow (index, (int) tracks.size()))
+        return;
+
+    const auto& t = tracks[(size_t) index];
+    const auto id = t.previewVideoId();
+
+    if (id.isEmpty())
+    {
+        toast (t.match == grab::CollectionTrack::Match::notFound ? TR ("Ese tema no apareció en YouTube Music.")
+                                                                  : TR ("Esperá a que termine de buscarlo."), true);
+        return;
+    }
+
+    const auto st = processorRef.preview.getStatus();
+    using PS = grab::PreviewPlayer::State;
+
+    if (st.videoId == id && (st.state == PS::loading || st.state == PS::playing))
+        processorRef.preview.stop();
+    else if (! engine.getToolStatus().installed)
+        toast (TR ("Primero tocá INSTALAR (es una sola vez)."), true);
+    else
+        processorRef.preview.play (id, t.previewUrl(), grab::makeNiceName (t.title, t.artist),
+                                   t.match == grab::CollectionTrack::Match::direct ? t.durationSec : t.best.duration);
+
+    previewStatus = processorRef.preview.getStatus();
+    collectionPanel->repaint();
+}
+
+void GrabEditor::downloadSingleFromCollection()
+{
+    const auto url = collectionState.collection.singleUrl;
+    if (url.isEmpty())
+        return;
+
+    if (! engine.getToolStatus().installed)
+    {
+        toast (TR ("Primero tocá INSTALAR (es una sola vez)."), true);
+        return;
+    }
+
+    engine.enqueueDownload (url);
+    closeCollection();
+    toast (TR ("En camino (solo ese video)…"));
+}
+
+void GrabEditor::downloadCollection()
+{
+    const auto st = collectionState;
+
+    if (st.busy())
+    {
+        toast (TR ("Esperá que termine de leer y buscar los temas…"), true);
+        return;
+    }
+
+    if (st.phase != grab::CollectionLoader::State::Phase::ready || st.collection.tracks.empty())
+        return;
+
+    if (! engine.getToolStatus().installed)
+    {
+        toast (TR ("Primero tocá INSTALAR (es una sola vez)."), true);
+        return;
+    }
+
+    const auto plan = grab::planDownload (st.collection, collectionChecked);
+    const auto& folder = plan.folder;
+    const int now = (int) plan.now.size();
+    juce::StringArray toChoose;
+    std::map<juce::String, std::pair<juce::String, int>> targets;
+
+    for (auto& d : plan.now)
+        engine.enqueueDownload (d.url, d.titleHint, d.artistHint, folder, d.number);
+
+    for (auto& c : plan.toChoose)
+    {
+        toChoose.add (c.query);
+        targets[c.query] = { folder, c.number };
+    }
+
+    processorRef.preview.stop();
+    processorRef.collections.clear();
+    collectionState = processorRef.collections.getState();
+    lastCollectionRevision = processorRef.collections.getRevision();
+    collectionChecked.clear();
+    lastCollectionRequested = {};
+    collectionPanel->setVisible (false);
+    setInputSilently ({});
+    updateBodyVisibility();
+
+    juce::String msg;
+    if (now > 0)
+        msg << TR ("Bajando ") << juce::String (now) << (now == 1 ? TR (" tema a «") : TR (" temas a «")) << folder << TR ("»");
+    if (! toChoose.isEmpty())
+        msg << (msg.isEmpty() ? juce::String() : TR (" · ")) << juce::String (toChoose.size())
+            << (toChoose.size() == 1 ? TR (" para elegir") : TR (" para elegir, uno por uno"));
+    toast (msg);
+
+    if (! toChoose.isEmpty())
+    {
+        searchDue = 0;
+        pending = toChoose;
+        pendingTargets = targets;
+        pendingTotal = toChoose.size();
+        pendingIndex = 0;
+        lastLinkRequested = {};
+        openNextPending();
+    }
 }
 
 void GrabEditor::startFromUI()
@@ -1347,6 +2067,26 @@ void GrabEditor::startFromUI()
                 toast (TR ("Lo copiado no parece un link. Revisalo en el campo y tocá BUSCAR."), true);
                 return;
             }
+        }
+    }
+
+    // Disco o playlist: se abre su lista (de a uno por vez)
+    for (auto& l : lines)
+    {
+        juce::String platform;
+        if (grab::isCollectionLink (l, platform))
+        {
+            if (collectionVisible() && l == lastCollectionRequested)
+            {
+                toast (TR ("Marcá los temas que quieras y tocá BAJAR, abajo del título."));
+                return;
+            }
+
+            setInputSilently (l);
+            openCollection (l);
+            if (lines.size() > 1)
+                toast (TR ("Abrí el disco o playlist. Los otros links pegalos después."));
+            return;
         }
     }
 
@@ -1549,7 +2289,7 @@ void GrabEditor::rebuildItems()
         list.repaint();
     }
 
-    clearButton.setVisible (! resultsVisible() && ! items.empty());
+    clearButton.setVisible (! resultsVisible() && ! collectionVisible() && ! items.empty());
 
     if (emptinessChanged)
         repaint();
@@ -1670,6 +2410,39 @@ void GrabEditor::timerCallback()
         }
     }
 
+    // Disco o playlist: lista y búsqueda de cada tema
+    if (const auto rev = processorRef.collections.getRevision(); rev != lastCollectionRevision)
+    {
+        lastCollectionRevision = rev;
+        collectionState = processorRef.collections.getState();
+
+        if (collectionChecked.size() != collectionState.collection.tracks.size())
+            collectionChecked.assign (collectionState.collection.tracks.size(), true);
+
+        if (collectionVisible())
+            collectionPanel->refresh();
+    }
+
+    if (collectionVisible())
+    {
+        if (collectionState.busy())
+            collectionPanel->repaint();
+
+        // Adelantar el preview de los primeros temas apenas se pueden escuchar
+        if (collectionState.phase == grab::CollectionLoader::State::Phase::ready
+            && collectionState.generation != collectionPrefetchedGeneration && engine.getToolStatus().installed)
+        {
+            collectionPrefetchedGeneration = collectionState.generation;
+            std::vector<std::pair<juce::String, juce::String>> first;
+
+            for (auto& t : collectionState.collection.tracks)
+                if (const auto id = t.previewVideoId(); id.isNotEmpty() && first.size() < 4)
+                    first.push_back ({ id, t.previewUrl() });
+
+            processorRef.preview.prefetchMany (first);
+        }
+    }
+
     // Preview: estado, progreso, y cortarlo si su opción ya no está en la lista
     {
         using PS = grab::PreviewPlayer::State;
@@ -1682,9 +2455,14 @@ void GrabEditor::timerCallback()
             previewStatus = processorRef.preview.getStatus();
             const bool nowActive = previewStatus.state == PS::loading || previewStatus.state == PS::playing;
 
-            if (nowActive && (! resultsVisible()
-                              || std::none_of (searchResult.items.begin(), searchResult.items.end(),
-                                               [this] (const grab::Candidate& c) { return c.videoId == previewStatus.videoId; })))
+            const bool inResults = resultsVisible()
+                                && std::any_of (searchResult.items.begin(), searchResult.items.end(),
+                                                [this] (const grab::Candidate& c) { return c.videoId == previewStatus.videoId; });
+            const bool inCollection = collectionVisible()
+                                   && std::any_of (collectionState.collection.tracks.begin(), collectionState.collection.tracks.end(),
+                                                   [this] (const grab::CollectionTrack& t) { return t.previewVideoId() == previewStatus.videoId; });
+
+            if (nowActive && ! inResults && ! inCollection)
             {
                 processorRef.preview.stop();
                 previewStatus = processorRef.preview.getStatus();
@@ -1692,6 +2470,8 @@ void GrabEditor::timerCallback()
 
             if (resultsVisible())
                 results->repaint();   // fila, barra y línea de ayuda
+            if (collectionVisible())
+                collectionPanel->repaint();
         }
     }
 
@@ -1700,6 +2480,8 @@ void GrabEditor::timerCallback()
         lastThumbRevision = rev;
         if (resultsVisible())
             results->repaintRows();
+        if (collectionVisible())
+            collectionPanel->repaint();
     }
 
     if (resultsVisible())

@@ -6,6 +6,7 @@ Plugin VST3 para Cubase (Windows). Pegás un link, lo baja como WAV a la frecuen
 - **Spotify, Apple Music, Deezer, TIDAL, Amazon Music:** el audio de esas plataformas viene cifrado, así que no se baja de ahí. El plugin lee qué tema es (artista, título, duración) y te muestra **opciones de YouTube Music** para que elijas cuál bajar. Arriba quedan las más parecidas y la que dura lo mismo que el original lleva la marca **MISMA DURACIÓN**.
 - **Texto:** escribí "artista tema" y mientras escribís aparecen las opciones (con tapa, disco y duración). Pestañas **CANCIONES** (audio de estudio) y **VIDEOS** (videoclips, vivos, etc.).
 - **Preview:** tocá la tapa de una opción para escuchar 30 s (desde el 30 % del tema, nivelado en volumen para comparar parejo). Suena mientras baja; las primeras opciones (y la que tenga el mouse encima) se preparan solas, de a tres a la vez, apenas aparecen, así arranca casi al instante. Si el tema tiene publicidad, YouTube hace esperar unos segundos antes de dejarlo escuchar: la app lo muestra con una cuenta regresiva. Tocala de nuevo para parar. En Cubase suena por el canal donde está el plugin; en la app suelta, por la salida de audio de Windows.
+- **Discos y playlists enteros:** pegá el link de un disco o playlist (Spotify, Apple Music, Deezer, YouTube, YouTube Music, SoundCloud o Bandcamp) y aparece la lista de temas con casillas: destildá los que no quieras y tocá **BAJAR N TEMAS**. Van todos a una carpeta con el nombre del disco ("Artista - Disco"), numerados en orden ("01 - Artista - Tema.wav"). En los de Spotify, Apple y Deezer cada tema se busca solo en YouTube Music: si aparece el mismo tema del mismo artista con la misma duración queda **ENCONTRADO** y se baja directo; si no, queda **REVISAR** (o **NO ESTÁ**) y después te lo muestra para que elijas vos. Con un link de un video adentro de una playlist de YouTube también está **SOLO ESTE VIDEO**. Hasta 300 temas por lista; las playlists de Apple Music no se pueden leer (sí sus discos).
 - Podés pegar varios links a la vez (uno por línea): los directos bajan solos y los de Spotify/texto te los va mostrando de a uno ("TEMA 1 DE 3", con **SALTEAR**).
 
 No toca el audio del canal donde lo pongas: es solo la ventana del bajador.
@@ -36,7 +37,7 @@ Cada cambio que se sube a `main` se publica solo como Release (`build-N`) con el
 
 ## 3. Usarlo
 1. Copiá un link (o escribí artista y tema en el campo).
-2. **PEGAR Y BAJAR** (si el campo está vacío, toma lo que tengas copiado). Con un link de YouTube baja directo; con Spotify o un texto aparecen las opciones: **tapa = escuchar 30 s**, **resto de la fila = bajar** (o flechas y Enter). **CERRAR** o Esc para salir.
+2. **PEGAR Y BAJAR** (si el campo está vacío, toma lo que tengas copiado). Con un link de YouTube baja directo; con Spotify o un texto aparecen las opciones: **tapa = escuchar 30 s**, **resto de la fila = bajar** (o flechas y Enter). Con un disco o playlist aparece la lista de temas: **tapa = escuchar**, **fila = tildar/destildar**, y **BAJAR N TEMAS**. **CERRAR** o Esc para salir.
 3. Cuando aparece **ARRASTRÁ**, arrastrá la fila al proyecto. Cubase crea el track solo.
 
 **LIMPIAR LISTA** vacía la lista de recientes; los WAV siguen en la carpeta. Con clic derecho en una fila: mostrar en la carpeta, copiar ruta, sacar de la lista o mandar el archivo a la papelera. Doble clic la abre en el Explorador.
@@ -60,6 +61,7 @@ Bajar de estas plataformas va contra sus términos de uso: pensado para escuchar
 ### Para desarrollo
 - `Source/Resolver.cpp`: qué tema es cada link (Spotify por su página "embed", Apple por iTunes, Deezer por su API).
 - `Source/Search.cpp`: buscador de YouTube Music con opciones (y respaldo con yt-dlp), orden por parecido y duración.
+- `Source/Collection.cpp`: discos y playlists (Spotify por su página "embed", Deezer por su API, Apple por iTunes, el resto con `yt-dlp --flat-playlist`), búsqueda de cada tema en YouTube Music (de a 3) y qué bajar ya o elegir a mano.
 - `Source/GrabEngine.cpp`: cola de descargas, historial, yt-dlp, FFmpeg, instalador.
 - `Source/Updater.cpp`: aviso de versión nueva (consulta la última Release `build-N` de GitHub, baja y verifica el instalador).
 - `installer/ClaraboyaGrab.iss`: instalador de Windows (Inno Setup), lo arma GitHub Actions.

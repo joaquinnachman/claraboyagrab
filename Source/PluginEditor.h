@@ -48,6 +48,19 @@ public:
     void pick (int index);
     juce::Image getThumb (const juce::String& url)        { return processorRef.thumbs.get (url); }
 
+    // Disco o playlist entero
+    const grab::CollectionLoader::State& getCollectionState() const { return collectionState; }
+    bool isTrackChecked (int index) const;
+    void toggleTrack (int index);
+    void setAllTracks (bool checked);
+    int checkedTrackCount() const;
+    void downloadCollection();
+    void downloadSingleFromCollection();
+    void closeCollection();
+    void toggleCollectionPreview (int index);
+    void prefetchCollectionTrack (int index);
+    void showCollectionForTesting (const grab::CollectionLoader::State&, const std::vector<bool>& checked);
+
     // Preview (escuchar 30 s antes de bajar)
     void togglePreview (int index);
     void hoverThumb (int index, bool over);   // al pasar por la tapa se resuelve el link por adelantado
@@ -67,6 +80,7 @@ private:
     class ToolsBanner;
     class UpdateBanner;
     class ResultsPanel;
+    class CollectionPanel;
 
     void timerCallback() override;
     int getNumRows() override;
@@ -83,6 +97,9 @@ private:
     void closeResults();
     void showResults (bool);
     bool resultsVisible() const;
+    bool collectionVisible() const;
+    void openCollection (const juce::String& link);
+    void updateBodyVisibility();
     void setInputSilently (const juce::String&);
     void updateGoButton();
 
@@ -107,6 +124,7 @@ private:
     std::unique_ptr<ToolsBanner> banner;
     std::unique_ptr<UpdateBanner> versionBanner;
     std::unique_ptr<ResultsPanel> results;
+    std::unique_ptr<CollectionPanel> collectionPanel;
     juce::ListBox list;
 
     std::vector<Item> items;
@@ -128,6 +146,18 @@ private:
     void prefetchItem (int index);
     juce::uint32 searchDue = 0, lastSearchRevision = 0, lastThumbRevision = 0;
     juce::String lastLinkRequested;
+
+    // Disco o playlist
+    grab::CollectionLoader::State collectionState;
+    std::vector<bool> collectionChecked;
+    juce::uint32 lastCollectionRevision = 0;
+    int collectionPrefetchedGeneration = 0;
+    juce::String lastCollectionRequested;
+
+    // Temas de un disco que hay que elegir a mano: a qué carpeta y con qué número van
+    std::map<juce::String, std::pair<juce::String, int>> pendingTargets;
+    juce::String currentTargetFolder;
+    int currentTargetNumber = 0;
     bool suppressTyping = false;
 
     juce::uint32 lastRevision = 0, lastRebuild = 0, toastUntil = 0;

@@ -9,7 +9,7 @@ on:
 
 jobs:
   pruebas:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04   # fija: la "latest" (26.04) no encuentra los paquetes
     steps:
       - uses: actions/checkout@v4
 

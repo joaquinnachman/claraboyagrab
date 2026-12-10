@@ -300,10 +300,22 @@ bool Engine::waitUntilIdle (int timeoutMs)
 }
 
 //==============================================================================
-void Engine::enqueueDownload (const juce::String& raw, const juce::String& titleHint, const juce::String& artistHint)
+juce::File Engine::getCollectionFolder (const juce::String& folderName) const
+{
+    // El nombre ya viene limpio (Collection::folderName), pero igual: nunca salir de la carpeta de descargas.
+    auto name = juce::File::createLegalFileName (folderName).trim().trimCharactersAtStart (". ").trimCharactersAtEnd (". ");
+    if (name.length() > 100)
+        name = name.substring (0, 100).trimCharactersAtEnd (". ");
+
+    const auto base = getOutputFolder();
+    return name.isEmpty() ? base : base.getChildFile (name);
+}
+
+void Engine::enqueueDownload (const juce::String& raw, const juce::String& titleHint, const juce::String& artistHint,
+                              const juce::String& folderName, int trackNumber)
 {
     auto input = raw.trim();
-    if (input.isEmpty())
+    if (input.isEmpty() || input.length() > 2048)
         return;
 
     int id = 0;
@@ -315,7 +327,11 @@ void Engine::enqueueDownload (const juce::String& raw, const juce::String& title
         j.input = input;
         j.titleHint = titleHint;
         j.artistHint = artistHint;
+        j.folderName = folderName;
+        j.trackNumber = juce::jlimit (0, 999, trackNumber);
         j.title = titleHint.isNotEmpty() ? makeNiceName (titleHint, artistHint) : input;
+        if (j.trackNumber > 0 && titleHint.isNotEmpty())
+            j.title = juce::String (j.trackNumber).paddedLeft ('0', 2) + ". " + j.title;
         classify (input, j.platform);
         j.detail = j.platform + TR (" · en cola…");
         jobs.push_back (j);
@@ -332,7 +348,7 @@ void Engine::retry (int jobId)
         return;
 
     dismiss (jobId);
-    enqueueDownload (j.input, j.titleHint, j.artistHint);
+    enqueueDownload (j.input, j.titleHint, j.artistHint, j.folderName, j.trackNumber);
 }
 
 void Engine::enqueueInstallTools (bool forceAll)
@@ -567,7 +583,8 @@ void Engine::doDownload (int jobId)
     if (! Tools::allInstalled())
         return fail (jobId, TR ("Faltan las herramientas: tocá INSTALAR."));
 
-    const auto outDir = getOutputFolder();
+    const auto baseDir = getOutputFolder();
+    const auto outDir = job.folderName.isNotEmpty() ? getCollectionFolder (job.folderName) : baseDir;
 
     if (! outDir.createDirectory())
         return fail (jobId, TR ("No pude crear la carpeta de descarga: ") + outDir.getFullPathName());
@@ -587,7 +604,7 @@ void Engine::doDownload (int jobId)
         j.detail = label + TR (" · conectando…");
     });
 
-    const auto tmpRoot = outDir.getChildFile (".claraboya-tmp");
+    const auto tmpRoot = baseDir.getChildFile (".claraboya-tmp");   // siempre en la de descargas, no en la del disco
     const auto tmp = tmpRoot.getChildFile (juce::String (jobId) + "-"
                                            + juce::String::toHexString (juce::Random::getSystemRandom().nextInt()));
 
@@ -731,6 +748,7 @@ void Engine::doDownload (int jobId)
     auto name = juce::File::createLegalFileName (niceName).trim().trimCharactersAtEnd (". ");
     if (name.length() > 120) name = name.substring (0, 120).trim();
     if (name.isEmpty())      name = "audio";
+    if (job.trackNumber > 0) name = juce::String (job.trackNumber).paddedLeft ('0', 2) + " - " + name;   // el orden del disco
 
     auto wav = outDir.getChildFile (name + ".wav");
     if (wav.exists())
@@ -778,7 +796,8 @@ void Engine::doDownload (int jobId)
         h.file = wav;
         h.title = wav.getFileNameWithoutExtension();
         h.detail = label + (duration > 0 ? TR (" · ") + formatDuration (duration) : juce::String())
-                 + TR (" · ") + formatRate (sr) + " / 24 bit";
+                 + TR (" · ") + formatRate (sr) + " / 24 bit"
+                 + (job.folderName.isNotEmpty() ? TR (" · en «") + outDir.getFileName() + TR ("»") : juce::String());
         h.time = juce::Time::currentTimeMillis();
 
         history.erase (std::remove_if (history.begin(), history.end(), [&] (const HistoryItem& x) { return x.file == wav; }),
@@ -816,8 +835,12 @@ juce::String Engine::friendlyError (const juce::String& e)
         return TR ("La plataforma rechazó la descarga. Probá «Actualizar yt-dlp» en AJUSTES.");
     if (has ("Requested format is not available"))
         return TR ("No encontré audio para bajar en ese link.");
+    if (has ("Failed to extract any player response"))
+        return TR ("YouTube no respondió (a veces frena por un rato). Probá de nuevo en unos minutos.");
     if (has ("Unable to extract") || has ("nsig") || has ("signature") || has ("challenge") || has ("JavaScript"))
         return TR ("Cambió algo en la plataforma. Probá «Actualizar yt-dlp» en AJUSTES.");
+    if (has ("local variable") || has ("Traceback") || has ("object has no attribute") || has ("please report this issue"))
+        return TR ("yt-dlp tuvo un problema interno. Probá «Actualizar yt-dlp» en AJUSTES.");
     if (has ("Video unavailable") || has ("not available") || has ("has been removed") || has ("blocked"))
         return TR ("No está disponible (borrado o bloqueado en tu país).");
     if (has ("timed out") || has ("getaddrinfo") || has ("Connection") || has ("Unable to download webpage"))
@@ -830,6 +853,11 @@ juce::String Engine::friendlyError (const juce::String& e)
     if (const auto head = clean.upToFirstOccurrenceOf (": ", false, false); head.isNotEmpty() && ! head.containsChar (' ')
                                                                            && clean.contains (": "))
         clean = clean.fromFirstOccurrenceOf (": ", false, false);
+
+    // Nada de datos internos en pantalla: sin rutas ni "por favor reportá esto".
+    clean = clean.upToFirstOccurrenceOf ("; please report", false, true).upToFirstOccurrenceOf (" (caused by", false, true);
+    if (clean.containsAnyOf ("\\/") && (clean.contains (":\\") || clean.contains ("/home/") || clean.contains ("/Users/")))
+        return TR ("Algo falló al bajar. Probá de nuevo.");
 
     return clean.substring (0, 160);
 }

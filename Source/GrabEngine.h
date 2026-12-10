@@ -20,6 +20,8 @@ namespace grab
         int id = 0;
         juce::String input;        // el link a bajar
         juce::String titleHint, artistHint;   // si vino del buscador: nombre prolijo del tema
+        juce::String folderName;   // disco o playlist: subcarpeta dentro de la de descargas
+        int trackNumber = 0;       // disco o playlist: "07 - Artista - Tema.wav"
         juce::String platform;     // "YouTube", "Spotify", "Búsqueda"…
         juce::String title;        // lo que se muestra en la lista
         juce::String detail;       // segunda línea (estado, error, datos del WAV)
@@ -73,7 +75,11 @@ namespace grab
         void setUseFirefoxCookies (bool);
 
         void enqueueDownload (const juce::String& url, const juce::String& titleHint = {},
-                              const juce::String& artistHint = {});
+                              const juce::String& artistHint = {}, const juce::String& folderName = {},
+                              int trackNumber = 0);
+
+        /** Dónde quedan los temas de un disco o playlist (no la crea). */
+        juce::File getCollectionFolder (const juce::String& folderName) const;
         void retry (int jobId);
         void enqueueInstallTools (bool forceAll);
         void enqueueUpdateYtdlp();

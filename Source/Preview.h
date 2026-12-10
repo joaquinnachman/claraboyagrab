@@ -105,6 +105,7 @@ namespace grab
         static float gainForRms (float rms) noexcept;
         static bool parseResolveOutput (const juce::StringArray& lines, Stream& out);
         static juce::String formatSeconds (double seconds);   // "88.000", siempre con punto
+        static bool looksLikeYtdlpBug (const juce::String& ytdlpError);
         static juce::File logFile();
 
         /** Solo para pruebas: usar directo el plan B. */
@@ -201,7 +202,8 @@ namespace grab
         // Camino que se usa en esta sesión: 0 = link con el cliente rápido, 1 = link con el cliente
         // normal, 2 = plan B directo. Baja un escalón cuando uno falla y el plan B sí anda.
         std::atomic<int> pathLevel { 0 };
-        std::atomic<int> fastResolveFailures { 0 };   // seguidas: con 3, en esta sesión ya no se prueba el rápido
+        std::atomic<int> fastResolveFailures { 0 };    // seguidas: con 3, en esta sesión ya no se prueba el rápido
+        std::atomic<bool> plainFastClient { false };   // el cliente rápido sin "player_skip" (si el atajo falla)
         std::atomic<bool> forceSlowPath { false };
 
         bool hasTestStatus = false;

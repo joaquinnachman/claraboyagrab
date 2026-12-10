@@ -151,6 +151,95 @@ int main (int argc, char** argv)
         save (*ed, outDir.getChildFile ("3-buscando.png"));
     }
 
+    // 7) Disco de Spotify: buscando cada tema, y listo con uno para revisar
+    {
+        GrabProcessor p;
+        p.prepareToPlay (48000.0, 512);
+        std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
+        auto* editor = dynamic_cast<GrabEditor*> (ed.get());
+
+        p.thumbs.putForTesting ("test://tapa", fakeCover (juce::Colour (0xff2b4a8a), juce::Colour (0xff0d1630), false));
+        for (auto id : { "a", "b", "c", "d", "e", "f" })
+            p.thumbs.putForTesting ("test://" + juce::String (id), fakeCover (juce::Colour (0xff2b4a8a), juce::Colour (0xff0d1630), false));
+
+        grab::CollectionLoader::State st;
+        st.link = "https://open.spotify.com/album/1vz94WpXDVYIEGja8cjFNa";
+        st.phase = grab::CollectionLoader::State::Phase::matching;
+        st.collection.platform = "Spotify";
+        st.collection.isAlbum = true;
+        st.collection.needsMatching = true;
+        st.collection.title = "Blue";
+        st.collection.owner = "Joni Mitchell";
+        st.collection.coverUrl = "test://tapa";
+
+        const char* titles[] = { "All I Want", "My Old Man", "Little Green", "Carey", "Blue", "California", "This Flight Tonight", "River" };
+        const double durs[] = { 214.2, 214.8, 207.0, 182.0, 184.3, 231.1, 170.6, 244.0 };
+        const char* ids[] = { "a", "b", "c", "d", "e", "f", "a", "b" };
+        using M = grab::CollectionTrack::Match;
+        const M during[] = { M::found, M::found, M::found, M::unsure, M::searching, M::searching, M::searching, M::waiting };
+
+        for (int i = 0; i < 8; ++i)
+        {
+            grab::CollectionTrack t;
+            t.number = i + 1;
+            t.title = titles[i];
+            t.artist = "Joni Mitchell";
+            t.durationSec = durs[i];
+            t.match = during[i];
+            if (t.match == M::found || t.match == M::unsure)
+            {
+                t.best = cand (ids[i], titles[i], "Joni Mitchell", "Blue", t.match == M::unsure ? durs[i] + 41.0 : durs[i] + 0.4, t.match == M::found);
+                if (t.match == M::unsure) t.best.title = juce::String (titles[i]) + " (Live)";
+            }
+            st.collection.tracks.push_back (t);
+        }
+        st.searched = 4;
+
+        editor->showCollectionForTesting (st, {});
+        pump (500);
+        save (*ed, outDir.getChildFile ("7-disco-buscando.png"));
+
+        // Listo: uno para revisar, uno sin tildar
+        for (int i = 4; i < 8; ++i)
+        {
+            auto& t = st.collection.tracks[(size_t) i];
+            t.match = M::found;
+            t.best = cand (ids[i], titles[i], "Joni Mitchell", "Blue", durs[i] + 0.3, true);
+        }
+        st.phase = grab::CollectionLoader::State::Phase::ready;
+        st.searched = 8;
+        editor->showCollectionForTesting (st, { true, true, true, true, true, true, false, true });
+        pump (500);
+        save (*ed, outDir.getChildFile ("8-disco-listo.png"));
+
+        // Playlist de YouTube con un video del link
+        grab::CollectionLoader::State yt;
+        yt.link = "https://www.youtube.com/watch?v=aaaaaaaaaa1&list=PLxyz";
+        yt.phase = grab::CollectionLoader::State::Phase::ready;
+        yt.collection.platform = "YouTube";
+        yt.collection.title = "Para la ruta";
+        yt.collection.owner = juce::String::fromUTF8 ("Joaquín");
+        yt.collection.singleUrl = "https://www.youtube.com/watch?v=aaaaaaaaaa1";
+        const char* ytTitles[] = { "Soda Stereo - De Música Ligera (Official Video)", "Charly García - Demoliendo Hoteles",
+                                   "Spinetta - Muchacha (Ojos de Papel)", "Fito Páez - Mariposa Tecknicolor (Video Oficial)" };
+        const double ytDurs[] = { 214.0, 243.0, 175.0, 276.0 };
+        for (int i = 0; i < 4; ++i)
+        {
+            grab::CollectionTrack t;
+            t.number = i + 1;
+            t.title = juce::String::fromUTF8 (ytTitles[i]);
+            t.durationSec = ytDurs[i];
+            t.url = "https://www.youtube.com/watch?v=vid" + juce::String (i);
+            t.videoId = "vid" + juce::String (i);
+            p.thumbs.putForTesting ("https://i.ytimg.com/vi/" + t.videoId + "/mqdefault.jpg",
+                                    fakeCover (juce::Colour (0xff8a3a2a), juce::Colour (0xff2b0d0a), true));
+            yt.collection.tracks.push_back (t);
+        }
+        editor->showCollectionForTesting (yt, {});
+        pump (500);
+        save (*ed, outDir.getChildFile ("9-playlist-youtube.png"));
+    }
+
     // 6) Aviso de versión nueva
     {
         GrabProcessor p;

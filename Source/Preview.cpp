@@ -33,6 +33,15 @@ namespace
     constexpr const char* previewFormat = "bestaudio/best[acodec!=none][height<=480]/best";
 }
 
+bool PreviewPlayer::looksLikeYtdlpBug (const juce::String& e)
+{
+    // Errores internos de yt-dlp (no del video): vale la pena probar de otra forma.
+    // ("Failed to extract any player response" no: eso es YouTube frenando, no un error de yt-dlp.)
+    return e.containsIgnoreCase ("local variable") || e.containsIgnoreCase ("Traceback")
+        || e.containsIgnoreCase ("object has no attribute") || e.containsIgnoreCase ("is not subscriptable")
+        || e.containsIgnoreCase ("unexpected keyword") || e.containsIgnoreCase ("NoneType");
+}
+
 juce::String PreviewPlayer::formatSeconds (double seconds)
 {
     // Siempre con punto: juce::String (double) usa el idioma del sistema/host y FFmpeg no entiende "88,00".
@@ -791,20 +800,39 @@ bool PreviewPlayer::resolve (const juce::String& videoId, const juce::String& ur
     a.addArray (engine.getExtraYtdlpArgs());
 
     // Cliente de YouTube sin JavaScript ni publicidad: una sola consulta, sin Deno y sin espera.
+    // (Sin "player_skip=configs": desde yt-dlp 2026.12.06 eso lo rompe en cada pedido.)
+    const int fastArgsAt = a.size();
     if (fastClient)
-        a.addArray (juce::StringArray { "--extractor-args", "youtube:player_client=visionos;player_skip=webpage,configs" });
+        a.addArray (juce::StringArray { "--extractor-args", plainFastClient.load() ? "youtube:player_client=visionos"
+                                                                                   : "youtube:player_client=visionos;player_skip=webpage" });
 
     a.addArray (juce::StringArray { "--print", "URL|%(url)s", "--print", "UA|%(http_headers.User-Agent)s",
                                     "--print", "HDR|%(http_headers)j", "--print", "AT|%(available_at)s", "--", url });
 
     juce::StringArray lines;
     juce::String lastError;
-    const int code = runTool (a, isStaleFn, 60000, [&] (const juce::String& l)
+    auto runIt = [&]
     {
-        if (l.startsWith ("ERROR:"))
-            lastError = l.substring (6).trim();
-        lines.add (l);
-    }, killable);
+        lines.clear();
+        lastError = {};
+        return runTool (a, isStaleFn, 60000, [&] (const juce::String& l)
+        {
+            if (l.startsWith ("ERROR:"))
+                lastError = l.substring (6).trim();
+            lines.add (l);
+        }, killable);
+    };
+
+    int code = runIt();
+
+    // Si yt-dlp se cae por dentro con el atajo (pasó con una versión nueva), otra vez sin atajos.
+    if (code != 0 && fastClient && ! plainFastClient.load() && ! isStaleFn() && looksLikeYtdlpBug (lastError))
+    {
+        log ("  el atajo del cliente rapido fallo (" + lastError.substring (0, 120) + "): sigo sin atajos");
+        plainFastClient = true;
+        a.set (fastArgsAt + 1, "youtube:player_client=visionos");
+        code = runIt();
+    }
 
     Stream s;
     if (code != 0 || ! parseResolveOutput (lines, s))

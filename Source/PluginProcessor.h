@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "GrabEngine.h"
 #include "Search.h"
+#include "Collection.h"
 #include "ThumbCache.h"
 #include "Preview.h"
 #include "Updater.h"
@@ -46,6 +47,7 @@ public:
 
     grab::Engine engine;
     grab::Searcher searcher;
+    grab::CollectionLoader collections { engine };
     ThumbCache thumbs;
     grab::PreviewPlayer preview { engine };
     juce::SharedResourcePointer<grab::Updater> updater;   // uno solo aunque haya varias instancias

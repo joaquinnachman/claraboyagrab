@@ -136,6 +136,11 @@ namespace
 }
 
 //==============================================================================
+juce::String urlHost (const juce::String& url)                               { return hostOf (url); }
+juce::String urlPath (const juce::String& url)                               { return pathOf (url); }
+juce::String urlQueryParam (const juce::String& url, const juce::String& n)  { return queryParam (url, n); }
+juce::String fetchUrlText (const juce::String& url, int timeoutMs)           { return fetchText (url, timeoutMs); }
+
 juce::String TrackQuery::searchText() const
 {
     return (artist + " " + title).trim();

@@ -10,6 +10,7 @@
 
 #include "Resolver.h"
 #include "Search.h"
+#include "Collection.h"
 #include "Preview.h"
 #include "Updater.h"
 #include <juce_cryptography/juce_cryptography.h>
@@ -232,6 +233,204 @@ static void offlineTests()
 }
 
 //==============================================================================
+//==============================================================================
+static void collectionTest()
+{
+    std::cout << "\n== Discos y playlists (sin internet)\n";
+
+    struct L { const char* url; bool coll; const char* platform; };
+    const L links[] = {
+        { "https://open.spotify.com/album/1vz94WpXDVYIEGja8cjFNa?si=abc", true, "Spotify" },
+        { "https://open.spotify.com/intl-es/playlist/37i9dQZF1DXcBWIGoYBM5M", true, "Spotify" },
+        { "spotify:album:1vz94WpXDVYIEGja8cjFNa", true, "Spotify" },
+        { "https://open.spotify.com/track/3YuaBvuZqcwN3CEAyyoaei", false, "Spotify" },
+        { "https://music.apple.com/us/album/in-between-dreams/1440857781", true, "Apple Music" },
+        { "https://music.apple.com/us/album/better-together/1440857781?i=1440857786", false, "Apple Music" },
+        { "https://music.apple.com/ar/playlist/algo/pl.u-abc123", true, "Apple Music" },
+        { "https://www.deezer.com/es/album/302127", true, "Deezer" },
+        { "https://www.deezer.com/en/playlist/908622995", true, "Deezer" },
+        { "https://www.deezer.com/track/3135553", false, "Deezer" },
+        { "https://www.youtube.com/playlist?list=PLp8O9F67O6lyjFc8fTMYzX-7X393RJh6W", true, "YouTube" },
+        { "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLp8O9F67O6lyjFc8fTMYzX-7X393RJh6W&index=2", true, "YouTube" },
+        { "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ&start_radio=1", false, "YouTube" },
+        { "https://www.youtube.com/watch?v=dQw4w9WgXcQ", false, "YouTube" },
+        { "https://youtu.be/dQw4w9WgXcQ?list=PLp8O9F67O6lyjFc8fTMYzX-7X393RJh6W", true, "YouTube" },
+        { "https://music.youtube.com/playlist?list=OLAK5uy_kXo7cFq9tVHyVxkXl7O5mQmGq1ZoSaBc4", true, "YouTube Music" },
+        { "https://music.youtube.com/browse/MPREb_abcdefgh", true, "YouTube Music" },
+        { "https://soundcloud.com/forss/sets/soulhack", true, "SoundCloud" },
+        { "https://soundcloud.com/forss/city-ports", false, "SoundCloud" },
+        { "https://khruangbin.bandcamp.com/album/mordechai", true, "Bandcamp" },
+        { "https://khruangbin.bandcamp.com/track/first-class", false, "Bandcamp" },
+        { "https://tidal.com/browse/album/77646168", true, "TIDAL" },
+        { "charly garcia los dinosaurios", false, "" },
+    };
+
+    for (auto& l : links)
+    {
+        juce::String platform;
+        const bool got = isCollectionLink (l.url, platform);
+        check (got == l.coll && (! l.coll || platform == l.platform),
+               juce::String (l.coll ? "disco/playlist: " : "tema suelto: ") + l.url, juce::String (got ? "sí " : "no ") + platform);
+    }
+
+    // Spotify (página "embed", como la de verdad)
+    {
+        const std::string html = std::string ("<html><head></head><body><script id=\"__NEXT_DATA__\" type=\"application/json\">")
+            + R"J({"props":{"pageProps":{"state":{"data":{"entity":{"type":"album","name":"Blue","subtitle":"Joni Mitchell",
+                "visualIdentity":{"image":[{"url":"https://image-cdn-fa.spotifycdn.com/image/abc","maxHeight":300}]},
+                "trackList":[{"uri":"spotify:track:7jeSFewaQLq8t2x8OZFQxZ","title":"All I Want","subtitle":"Joni Mitchell","duration":214240},
+                             {"uri":"spotify:track:6NQRhp9Vv5RRySazV7ttBl","title":"My Old Man","subtitle":"Joni Mitchell","duration":214826},
+                             {"uri":"spotify:track:0AbCdEf","title":"Café","subtitle":"Joni Mitchell, Otra Artista","duration":180000}]}}}}}})J"
+            + "</script></body></html>";
+        const auto c = parseSpotifyCollectionEmbed (html);
+        check (c.isAlbum && c.needsMatching, "Spotify: es un disco y hay que buscar cada tema");
+        eq (c.title, "Blue", "Spotify: nombre del disco");
+        eq (c.owner, "Joni Mitchell", "Spotify: artista");
+        eq (c.coverUrl, "https://image-cdn-fa.spotifycdn.com/image/abc", "Spotify: tapa");
+        check (c.tracks.size() == 3, "Spotify: 3 temas", juce::String ((int) c.tracks.size()));
+        if (c.tracks.size() == 3)
+        {
+            eq (c.tracks[1].title, "My Old Man", "Spotify: título");
+            check (std::abs (c.tracks[1].durationSec - 214.826) < 0.01 && c.tracks[1].number == 2, "Spotify: duración y número");
+            eq (c.tracks[0].sourceUrl, "https://open.spotify.com/track/7jeSFewaQLq8t2x8OZFQxZ", "Spotify: link de cada tema (para elegir a mano)");
+            eq (c.tracks[2].title, TR ("Café"), "Spotify: acentos");
+            check (c.tracks[0].match == CollectionTrack::Match::waiting, "Spotify: espera su búsqueda");
+        }
+        eq (c.folderName(), "Joni Mitchell - Blue", "carpeta: «Artista - Disco»");
+        check (parseSpotifyCollectionEmbed ("<html>nada</html>").tracks.empty(), "Spotify: página sin datos = vacío");
+    }
+
+    // Deezer
+    {
+        const auto coll = juce::JSON::parse (R"J({"title":"Discovery","nb_tracks":14,"cover_medium":"https://cdn/x.jpg","artist":{"name":"Daft Punk"}})J");
+        const auto tracks = juce::JSON::parse (R"J({"data":[{"id":3135553,"title":"One More Time","duration":320,"link":"https://www.deezer.com/track/3135553","artist":{"name":"Daft Punk"}},
+                                                            {"id":3135554,"title":"Aerodynamic","duration":212,"artist":{"name":"Daft Punk"}}]})J");
+        const auto c = parseDeezerCollection (coll, tracks, true);
+        check (c.isAlbum && c.title == "Discovery" && c.owner == "Daft Punk" && c.totalCount == 14, "Deezer: disco, artista y cantidad");
+        check (c.tracks.size() == 2 && c.tracks[1].sourceUrl == "https://www.deezer.com/track/3135554" && c.tracks[1].durationSec == 212.0,
+               "Deezer: temas con su link");
+        const auto pl = parseDeezerCollection (juce::JSON::parse (R"J({"title":"En mode 60","creator":{"name":"Alexandre"},"nb_tracks":50})J"),
+                                               tracks, false);
+        check (! pl.isAlbum && pl.owner == "Alexandre" && pl.folderName() == "En mode 60", "Deezer: playlist (carpeta con su nombre)");
+    }
+
+    // Apple Music (iTunes): ordenado por disco y número
+    {
+        const auto c = parseItunesAlbum (juce::JSON::parse (R"J({"resultCount":4,"results":[
+            {"wrapperType":"collection","collectionName":"Doble","artistName":"Banda","trackCount":3,"artworkUrl100":"https://a/100x100bb.jpg"},
+            {"wrapperType":"track","kind":"song","trackName":"Dos-Uno","artistName":"Banda","trackTimeMillis":100000,"trackNumber":1,"discNumber":2,"trackViewUrl":"https://music.apple.com/us/album/x/1?i=3&uo=4"},
+            {"wrapperType":"track","kind":"song","trackName":"Uno-Dos","artistName":"Banda","trackTimeMillis":120000,"trackNumber":2,"discNumber":1},
+            {"wrapperType":"track","kind":"song","trackName":"Uno-Uno","artistName":"Banda","trackTimeMillis":90000,"trackNumber":1,"discNumber":1}]})J"));
+        check (c.tracks.size() == 3, "Apple: 3 temas");
+        if (c.tracks.size() == 3)
+            check (c.tracks[0].title == "Uno-Uno" && c.tracks[1].title == "Uno-Dos" && c.tracks[2].title == "Dos-Uno" && c.tracks[2].number == 3,
+                   "Apple: en orden (disco 1, después disco 2)");
+        check (c.coverUrl.contains ("300x300") && c.tracks[2].sourceUrl == "https://music.apple.com/us/album/x/1?i=3", "Apple: tapa grande y link del tema");
+    }
+
+    // yt-dlp: disco de YouTube Music, playlist común y SoundCloud
+    {
+        const auto ytm = parseYtdlpPlaylist (juce::JSON::parse (TR (R"J({"title":"Album - Clics Modernos","extractor_key":"YoutubeTab","playlist_count":3,
+            "entries":[{"id":"aaaaaaaaaa1","title":"Nos Siguen Pegando Abajo","duration":226,"channel":"Charly García - Topic","url":"https://music.youtube.com/watch?v=aaaaaaaaaa1","ie_key":"Youtube"},
+                       {"id":"aaaaaaaaaa2","title":"[Private video]","duration":null,"url":"https://www.youtube.com/watch?v=aaaaaaaaaa2","ie_key":"Youtube"},
+                       {"id":"aaaaaaaaaa3","title":"No Me Dejan Salir","duration":184,"channel":"Charly García - Topic","url":"https://music.youtube.com/watch?v=aaaaaaaaaa3","ie_key":"Youtube"}]})J")),
+            "YouTube Music");
+        check (ytm.isAlbum && ytm.title == "Clics Modernos", "YouTube Music: disco (sin el «Album - »)", ytm.title);
+        eq (ytm.owner, TR ("Charly García"), "YouTube Music: artista (sin « - Topic»)");
+        check (ytm.tracks.size() == 2 && ytm.tracks[1].number == 2, "saltea videos privados o borrados");
+        if (ytm.tracks.size() == 2)
+            check (ytm.tracks[0].videoId == "aaaaaaaaaa1" && ytm.tracks[0].match == CollectionTrack::Match::direct && ytm.tracks[0].artist == TR ("Charly García"),
+                   "cada tema se baja directo y tiene preview");
+        eq (ytm.folderName(), TR ("Charly García - Clics Modernos"), "carpeta del disco de YouTube Music");
+
+        const auto pl = parseYtdlpPlaylist (juce::JSON::parse (R"J({"title":"Para la ruta","uploader":"Alguien","extractor_key":"YoutubeTab",
+            "entries":[{"id":"bbbbbbbbbb1","title":"Banda - Tema (Official Video)","channel":"BandaVEVO","duration":200,"url":"https://www.youtube.com/watch?v=bbbbbbbbbb1","ie_key":"Youtube"}]})J"),
+            "YouTube");
+        check (! pl.isAlbum && pl.tracks.size() == 1 && pl.tracks[0].artist.isEmpty(), "playlist común: el canal no se toma como artista");
+
+        const auto sc = parseYtdlpPlaylist (juce::JSON::parse (R"J({"title":"Soulhack","uploader":"Forss","extractor_key":"SoundcloudSet","playlist_count":2,
+            "entries":[{"id":"290","url":"https://soundcloud.com/forss/city-ports","ie_key":"Soundcloud"},{"id":"291","url":"https://soundcloud.com/forss/soulhack","ie_key":"Soundcloud"}]})J"),
+            "SoundCloud");
+        check (sc.tracks.size() == 2 && sc.tracks[0].title == "City Ports" && sc.tracks[0].titleIsGuess && sc.tracks[0].videoId.isEmpty(),
+               "SoundCloud: nombre sacado del link mientras tanto");
+        check (parseYtdlpPlaylist (juce::JSON::parse ("{\"entries\":[{\"url\":\"file:///etc/passwd\",\"title\":\"x\"}]}"), "X").tracks.empty(),
+               "solo links http(s)");
+    }
+
+    // Carpeta: nunca fuera de la de descargas, sin caracteres raros
+    {
+        Collection c;
+        c.title = "..";
+        eq (c.folderName(), "Playlist", "nombre «..» -> «Playlist»");
+        c.title = "AC/DC: Back in Black?";
+        c.owner = "AC/DC";
+        c.isAlbum = true;
+        check (! c.folderName().containsAnyOf ("/\\:?*\"<>|") && c.folderName().contains ("Back in Black"), "sin caracteres prohibidos", c.folderName());
+        c.title = "Charly García en vivo";
+        c.owner = TR ("Charly García");
+        c.title = TR ("Charly García en vivo");
+        eq (c.folderName(), TR ("Charly García en vivo"), "no repite el artista si ya está en el título");
+    }
+
+    // Qué tan seguro es lo encontrado
+    {
+        std::vector<Candidate> none, sure (1), doubt (1);
+        sure[0].durationMatch = true;
+        check (judgeMatch (none) == CollectionTrack::Match::notFound && judgeMatch (sure) == CollectionTrack::Match::found
+               && judgeMatch (doubt) == CollectionTrack::Match::unsure, "encontrado / revisar / no encontrado");
+    }
+
+    // Al tocar BAJAR: qué se baja ya y qué se elige a mano
+    {
+        using M = CollectionTrack::Match;
+        Collection c;
+        c.isAlbum = true;
+        c.title = "Blue";
+        c.owner = "Joni Mitchell";
+        auto add = [&] (const char* title, M m, const char* src, bool durMatch)
+        {
+            CollectionTrack t;
+            t.number = (int) c.tracks.size() + 1;
+            t.title = title;
+            t.artist = "Joni Mitchell";
+            t.match = m;
+            t.sourceUrl = src;
+            t.best.videoId = "vid" + juce::String (t.number);
+            t.best.title = title;
+            t.best.durationMatch = durMatch;
+            c.tracks.push_back (t);
+        };
+        add ("All I Want", M::found, "https://open.spotify.com/track/a", true);
+        add ("Carey", M::unsure, "https://open.spotify.com/track/b", false);
+        add ("River", M::notFound, "", false);
+        add ("Blue", M::found, "https://open.spotify.com/track/d", true);   // destildado
+        const auto plan = planDownload (c, { true, true, true, false });
+        eq (plan.folder, "Joni Mitchell - Blue", "plan: carpeta");
+        check (plan.now.size() == 1 && plan.now[0].url == "https://www.youtube.com/watch?v=vid1" && plan.now[0].number == 1
+               && plan.now[0].titleHint == "All I Want" && plan.now[0].artistHint == "Joni Mitchell",
+               "plan: lo encontrado se baja ya, con el nombre del original");
+        check (plan.toChoose.size() == 2 && plan.toChoose[0].query == "https://open.spotify.com/track/b" && plan.toChoose[0].number == 2
+               && plan.toChoose[1].query == "Joni Mitchell River" && plan.toChoose[1].number == 3,
+               "plan: lo dudoso y lo no encontrado se eligen a mano, con su número");
+        check (planDownload (c, {}).now.empty(), "plan: sin nada tildado no baja nada");
+
+        Collection yt;
+        CollectionTrack d;
+        d.number = 1; d.title = "City Ports"; d.titleIsGuess = true; d.url = "https://soundcloud.com/forss/city-ports";
+        yt.tracks.push_back (d);
+        const auto p2 = planDownload (yt, { true });
+        check (p2.now.size() == 1 && p2.now[0].titleHint.isEmpty() && p2.now[0].url == d.url,
+               "plan: título adivinado del link = que lo ponga yt-dlp");
+    }
+
+    check (PreviewPlayer::looksLikeYtdlpBug ("cannot access local variable 'new_player_ytcfg' where it is not associated with a value")
+           && ! PreviewPlayer::looksLikeYtdlpBug ("Video unavailable")
+           && ! PreviewPlayer::looksLikeYtdlpBug ("[youtube] x: Failed to extract any player response; please report this issue on https://github.com"),
+           "reconoce cuando yt-dlp se cae por dentro (y no lo confunde con un bloqueo)");
+    check (! Engine::friendlyError ("[youtube] x: Failed to extract any player response; please report this issue on https://github.com/yt-dlp").contains ("github"),
+           "los errores no muestran datos internos");
+}
+
 static void pipelineTest()
 {
     std::cout << "\n== Descarga completa (archivo local, sin internet)\n";
@@ -286,6 +485,21 @@ static void pipelineTest()
     }
 
     check (! out.getChildFile (".claraboya-tmp").exists(), "limpió los temporales");
+
+    // Discos y playlists: subcarpeta con el nombre y número de tema adelante
+    e.enqueueDownload (fileUrl (tone), TR ("Tema Tres"), TR ("Los Ñandúes"), TR ("Los Ñandúes - El Disco"), 3);
+    e.enqueueDownload (fileUrl (tone), TR ("Escape"), {}, "..", 12);   // nunca fuera de la carpeta de descargas
+    check (e.waitUntilIdle (90000), "temas de un disco: terminaron a tiempo");
+    {
+        const auto inAlbum = out.getChildFile (TR ("Los Ñandúes - El Disco")).getChildFile (TR ("03 - Los Ñandúes - Tema Tres.wav"));
+        check (inAlbum.existsAsFile(), "va a la carpeta del disco, con el número de tema", inAlbum.getFullPathName());
+        check (out.getChildFile ("12 - Escape.wav").existsAsFile() && ! tmp.getChildFile ("12 - Escape.wav").exists(),
+               "un nombre de carpeta raro (\"..\") no sale de la carpeta de descargas");
+        check (! out.getChildFile (TR ("Los Ñandúes - El Disco")).getChildFile (".claraboya-tmp").exists(), "sin temporales en la carpeta del disco");
+        const auto h = e.getHistory();
+        check (! h.empty() && h.size() >= 2, "los dos en la lista");
+        e.clearList();
+    }
 
     e.enqueueDownload ("file:///no/existe/nada.mp3");
     e.waitUntilIdle (60000);
@@ -894,6 +1108,76 @@ static void liveTests()
         dest.deleteFile();
     }
 
+    std::cout << "\n== Discos y playlists de verdad\n";
+    {
+        Engine e;
+        struct Live { const char* url; const char* title; int minTracks; };
+        const Live lives[] = {
+            { "https://open.spotify.com/album/1vz94WpXDVYIEGja8cjFNa", "Blue", 10 },
+            { "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M", "", 20 },
+            { "https://www.deezer.com/album/302127", "Discovery", 14 },
+            { "https://music.apple.com/us/album/in-between-dreams-bonus-track-version/1440857781", "In Between Dreams", 14 },
+            { "https://www.youtube.com/playlist?list=PLp8O9F67O6lyjFc8fTMYzX-7X393RJh6W", "", 3 },
+            { "https://soundcloud.com/forss/sets/soulhack", "Soulhack", 5 },
+            { "https://khruangbin.bandcamp.com/album/mordechai", "Mordechai", 8 },
+        };
+
+        for (auto& l : lives)
+        {
+            const auto t0 = juce::Time::getMillisecondCounter();
+            const auto c = fetchCollection (l.url, e, [] { return false; });
+            std::cout << "      " << c.platform << ": «" << c.title << "» de «" << c.owner << "», " << (int) c.tracks.size()
+                      << " temas (" << (int) (juce::Time::getMillisecondCounter() - t0) << " ms)"
+                      << (c.tracks.empty() ? juce::String() : "  1: " + c.tracks[0].title + " / " + c.tracks[0].artist) << "  " << c.error << "\n";
+            const bool isYouTube = c.platform.startsWith ("YouTube");
+            if (isYouTube && c.tracks.empty())
+                std::cout << "      (informativo: YouTube suele bloquear a los servidores de GitHub)\n";
+            else
+                check ((int) c.tracks.size() >= l.minTracks && (juce::String (l.title).isEmpty() || c.title.startsWith (l.title)),
+                       juce::String ("lee la lista: ") + l.url, c.error);
+        }
+
+        // Un disco de Spotify entero: cada tema buscado en YouTube Music
+        CollectionLoader loader (e);
+        loader.request ("https://open.spotify.com/album/1vz94WpXDVYIEGja8cjFNa");
+        const auto t0 = juce::Time::getMillisecondCounter();
+        for (int i = 0; i < 2400 && (loader.getState().busy()); ++i)
+            juce::Thread::sleep (50);
+        const auto st = loader.getState();
+        int found = 0, unsure = 0, notFound = 0;
+        for (auto& t : st.collection.tracks)
+        {
+            found    += t.match == CollectionTrack::Match::found ? 1 : 0;
+            unsure   += t.match == CollectionTrack::Match::unsure ? 1 : 0;
+            notFound += t.match == CollectionTrack::Match::notFound ? 1 : 0;
+            std::cout << "        " << juce::String (t.number).paddedLeft ('0', 2) << " " << t.title << "  ->  "
+                      << (t.best.title.isNotEmpty() ? t.best.niceName() + " (" + formatDuration (t.best.duration) + ")" : juce::String ("-"))
+                      << (t.match == CollectionTrack::Match::found ? "  OK" : t.match == CollectionTrack::Match::unsure ? "  REVISAR" : "  NO") << "\n";
+        }
+        std::cout << "      " << found << " encontrados, " << unsure << " a revisar, " << notFound << " sin encontrar ("
+                  << (int) (juce::Time::getMillisecondCounter() - t0) << " ms)\n";
+        check (st.phase == CollectionLoader::State::Phase::ready && found >= 7, "Spotify: la mayoría de los temas se encuentran solos",
+               juce::String (found) + " de " + juce::String ((int) st.collection.tracks.size()));
+    }
+
+    std::cout << "\n== Preview real de un video fijo (informativo en GitHub)\n";
+    if (Tools::allInstalled())
+    {
+        Engine e;
+        PreviewPlayer pp (e);
+        pp.setPlaybackRate (48000.0);
+        const auto logBefore = PreviewPlayer::logFile().getSize();
+        const auto t0 = juce::Time::getMillisecondCounter();
+        pp.play ("dQw4w9WgXcQ", "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "Rick Astley - Never Gonna Give You Up", 213.0);
+        bool slow = false;
+        waitForPreview (pp, 120000, nullptr, &slow);
+        const auto st = pp.getStatus();
+        std::cout << "      " << (st.state == PreviewPlayer::State::playing ? "sonó" : "no sonó: " + st.error)
+                  << (slow ? " por el plan B" : "") << " (" << (int) (juce::Time::getMillisecondCounter() - t0) << " ms)\n";
+        std::cout << logSince (logBefore);
+        pp.stop();
+    }
+
     std::cout << "\n== Preview real (informativo: YouTube suele bloquear a los servidores de GitHub)\n";
     if (! songs.empty() && Tools::allInstalled())
     {
@@ -955,6 +1239,7 @@ int main (int argc, char** argv)
     if (! args.contains ("--solo-vivo"))
     {
         offlineTests();
+        collectionTest();
         pipelineTest();
         previewTest();
         updaterTest();

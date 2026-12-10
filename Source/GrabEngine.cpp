@@ -835,6 +835,8 @@ juce::String Engine::friendlyError (const juce::String& e)
         return TR ("La plataforma rechazó la descarga. Probá «Actualizar yt-dlp» en AJUSTES.");
     if (has ("Requested format is not available"))
         return TR ("No encontré audio para bajar en ese link.");
+    if (has ("impersonat"))
+        return TR ("Esa plataforma necesita la versión completa de yt-dlp: AJUSTES › Reinstalar herramientas.");
     if (has ("Failed to extract any player response"))
         return TR ("YouTube no respondió (a veces frena por un rato). Probá de nuevo en unos minutos.");
     if (has ("Unable to extract") || has ("nsig") || has ("signature") || has ("challenge") || has ("JavaScript"))
